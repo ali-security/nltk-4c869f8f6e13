@@ -11,6 +11,7 @@ Classifiers that make use of the external 'Weka' package.
 
 import os
 import re
+import stat
 import subprocess
 import tempfile
 import time
@@ -19,6 +20,7 @@ from sys import stdin
 
 from nltk.classify.api import ClassifierI
 from nltk.internals import config_java, java
+from nltk.pathsec import validate_path
 from nltk.probability import DictionaryProbDist
 
 _weka_classpath = None
@@ -86,9 +88,76 @@ def _check_weka_version(jar):
         zf.close()
 
 
+def _validate_model_path(model_filename, context, for_write=False):
+    """Bound a caller-controlled weka model path to the pathsec data roots.
+
+    The model path reaches the weka JVM as the ``-l`` read target (classify) or
+    the ``-d`` write target (train), so it is checked here before any weka/java
+    lookup (GHSA-j456-xh4h-cpf2):
+
+    * a value that is not a plain local path -- empty, containing a NUL byte,
+      option-shaped (a leading ``-`` would smuggle another weka flag) or a
+      URL -- is refused outright;
+    * :func:`nltk.pathsec.validate_path` resolves the path (symlinks included)
+      and refuses anything outside the allowed NLTK data roots;
+    * for a write target, an existing hardlinked or special file is refused,
+      so weka cannot be steered into overwriting a file that lives elsewhere.
+
+    Containment, not existence, is the property checked: a model that does not
+    exist yet is accepted.
+
+    :raise PermissionError: if the model path is refused.
+    """
+    try:
+        text = os.fsdecode(model_filename)
+    except (TypeError, ValueError):
+        raise PermissionError(
+            f"Security Violation [{context}]: model path {model_filename!r} "
+            "is not a filesystem path"
+        ) from None
+    if not text.strip():
+        raise PermissionError(f"Security Violation [{context}]: empty model path")
+    if "\x00" in text:
+        raise PermissionError(
+            f"Security Violation [{context}]: model path {text!r} contains a NUL byte"
+        )
+    if text.startswith("-"):
+        raise PermissionError(
+            f"Security Violation [{context}]: model path {text!r} looks like a "
+            "command-line option"
+        )
+    if "://" in text or text.lower().startswith(("file:", "jar:")):
+        raise PermissionError(
+            f"Security Violation [{context}]: model path {text!r} is a URL, "
+            "not a filesystem path"
+        )
+
+    validate_path(text, context=context)
+
+    if for_write:
+        try:
+            st = os.stat(text)
+        except OSError:
+            return  # not created yet: containment above is what matters
+        if stat.S_ISREG(st.st_mode):
+            if st.st_nlink > 1:
+                raise PermissionError(
+                    f"Security Violation [{context}]: model path {text!r} is a "
+                    "hardlinked file"
+                )
+        elif not stat.S_ISDIR(st.st_mode):
+            raise PermissionError(
+                f"Security Violation [{context}]: model path {text!r} is not a "
+                "regular file"
+            )
+
+
 class WekaClassifier(ClassifierI):
     def __init__(self, formatter, model_filename):
         self._formatter = formatter
+        # Bound the caller-controlled model path to the pathsec data roots before
+        # it reaches the weka JVM as a -l read target (GHSA-j456-xh4h-cpf2).
+        _validate_model_path(model_filename, context="WekaClassifier")
         self._model = model_filename
 
     def prob_classify_many(self, featuresets):
@@ -98,6 +167,10 @@ class WekaClassifier(ClassifierI):
         return self._classify_many(featuresets, ["-p", "0"])
 
     def _classify_many(self, featuresets, options):
+        # Re-bound the model path in case _model was reassigned after construction;
+        # weka reads it via -l (GHSA-j456-xh4h-cpf2). Containment, not existence,
+        # is the security property.
+        _validate_model_path(self._model, context="WekaClassifier._classify_many")
         # Make sure we can find java & weka.
         config_weka()
 
@@ -212,6 +285,12 @@ class WekaClassifier(ClassifierI):
         options=[],
         quiet=True,
     ):
+        # Bound the caller-controlled model path before weka writes to it via -d
+        # (GHSA-j456-xh4h-cpf2); it need not exist yet, and validating before any
+        # weka lookup refuses an out-of-root path early.
+        _validate_model_path(
+            model_filename, context="WekaClassifier.train", for_write=True
+        )
         # Make sure we can find java & weka.
         config_weka()
 
