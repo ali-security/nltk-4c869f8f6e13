@@ -340,7 +340,24 @@ class Maxent_NE_Chunker(NEChunkParser):
         )
         self._tagger = NEChunkParserTagger(classifier=mc)
 
-    def save_params(self):
+    def save_params(self, tab_dir=None):
+        """Write the trained maxent parameters as tab files.
+
+        The old destination was a *guessable* name in the shared, world-writable
+        system temp (``/tmp/english_ace_<fmt>/``): on a multi-user host another
+        user can pre-create or symlink that exact path to redirect or read the
+        write (CWE-377/378), and pathsec refuses a shared-temp destination
+        anyway. Default instead to a fresh private (mode 0700),
+        unpredictably-named directory. A caller may still pass an explicit
+        ``tab_dir``; it is validated against the NLTK data sandbox before the
+        parameter files are written, so an outside path is refused
+        (GHSA-8mgp-746c-j5xp).
+
+        :param tab_dir: destination directory; defaults to a fresh private one.
+        :type tab_dir: str or None
+        :return: the directory the parameter files were written to.
+        :rtype: str
+        """
         from nltk.classify.maxent import save_maxent_params
 
         classif = self._tagger._classifier
@@ -349,8 +366,7 @@ class Maxent_NE_Chunker(NEChunkParser):
         mpg = ecg._mapping
         lab = ecg._labels
         aon = ecg._alwayson
-        fmt = self._fmt
-        save_maxent_params(wgt, mpg, lab, aon, tab_dir=f"/tmp/english_ace_{fmt}/")
+        return save_maxent_params(wgt, mpg, lab, aon, tab_dir=tab_dir)
 
 
 def build_model(fmt="multiclass"):

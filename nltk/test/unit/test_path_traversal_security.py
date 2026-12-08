@@ -346,9 +346,13 @@ class TestPerceptronSaveSquat:
         t.classes = {"NN", "DT"}
         return t
 
-    def test_benign_save_is_private_and_roundtrips(self):
-        base = tempfile.mkdtemp()
-        loc = os.path.join(base, "model_dir")
+    # Each case is staged under pytest's ``tmp_path``, which nltk/test/conftest.py
+    # registers as an allowed pathsec data root. A caller-supplied ``loc`` must be
+    # inside the sandbox (GHSA-8mgp-746c-j5xp), and a bare ``tempfile.mkdtemp()``
+    # is not on Linux (world-writable /tmp), so staging there would only exercise
+    # the containment refusal instead of the atomic squat checks.
+    def test_benign_save_is_private_and_roundtrips(self, tmp_path):
+        loc = os.path.join(str(tmp_path), "model_dir")
         t = self._tagger()
         t.save_to_json(lang="eng", loc=loc)
         files = os.listdir(loc)
@@ -357,11 +361,11 @@ class TestPerceptronSaveSquat:
             # written model must not be group-/world-readable (CWE-377/378)
             assert (os.stat(os.path.join(loc, f)).st_mode & 0o077) == 0
 
-    def test_symlinked_save_location_is_refused(self):
+    def test_symlinked_save_location_is_refused(self, tmp_path):
         # The default save dir is a guessable name in a shared temp dir; a local
         # attacker who pre-plants a symlink there must not capture/redirect the
         # model write.
-        base = tempfile.mkdtemp()
+        base = str(tmp_path)
         victim = os.path.join(base, "attacker_dir")
         os.makedirs(victim)
         squat = os.path.join(base, "squat")
@@ -370,10 +374,10 @@ class TestPerceptronSaveSquat:
             self._tagger().save_to_json(lang="eng", loc=squat)
         assert not os.listdir(victim), "write leaked through the symlink"
 
-    def test_world_writable_save_location_is_refused(self):
+    def test_world_writable_save_location_is_refused(self, tmp_path):
         # A pre-existing real dir at the guessable name that is world-writable
         # (an attacker could drop files in it / read the model back) is refused.
-        base = tempfile.mkdtemp()
+        base = str(tmp_path)
         loc = os.path.join(base, "shared")
         os.makedirs(loc)
         os.chmod(loc, 0o777)
